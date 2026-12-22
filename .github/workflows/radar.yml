@@ -1,9 +1,9 @@
 name: PC Deal Radar
 
-on:
+"on":
   schedule:
     - cron: '*/15 * * * *'
-    workflow_dispatch:
+  workflow_dispatch:
 
 jobs:
   run-radar:
