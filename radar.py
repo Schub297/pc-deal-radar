@@ -119,15 +119,49 @@ RAM_REST_PC = {
 
 MIN_PROFIT_EUR = 100.0  # Aus Excel: Mindestgewinn 100 €
 UNKNOWN_GPU_MAX_PRICE = 2000.0  # PCs ohne GPU im Titel bis hierhin als Bild-Check
+MAX_TELEGRAM_CHARS = 3500
+
+
+def _post_telegram_chunk(text: str) -> None:
+    url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
+    payload = urllib.parse.urlencode(
+        {
+            "chat_id": CHAT_ID,
+            "text": text,
+            "disable_web_page_preview": "true",
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(url, data=payload, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            resp.read()
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="ignore")
+        print(f"[ERROR] Telegram API {exc.code}: {body}")
+        raise
 
 
 def send_telegram(text: str) -> None:
-    url = (
-        f"https://api.telegram.org/bot{TOKEN}/sendMessage"
-        f"?chat_id={CHAT_ID}&text={urllib.parse.quote(text)}"
-    )
-    with urllib.request.urlopen(url, timeout=20) as resp:
-        resp.read()
+    chunks = []
+    current = ""
+    for block in text.split("\n\n"):
+        candidate = f"{current}\n\n{block}" if current else block
+        if len(candidate) <= MAX_TELEGRAM_CHARS:
+            current = candidate
+        else:
+            if current:
+                chunks.append(current)
+            if len(block) > MAX_TELEGRAM_CHARS:
+                for i in range(0, len(block), MAX_TELEGRAM_CHARS):
+                    chunks.append(block[i : i + MAX_TELEGRAM_CHARS])
+                current = ""
+            else:
+                current = block
+    if current:
+        chunks.append(current)
+
+    for chunk in chunks:
+        _post_telegram_chunk(chunk)
 
 
 def load_seen() -> set[str]:
@@ -381,6 +415,7 @@ def evaluate_listing(listing: dict) -> dict | None:
 def main() -> None:
     seen = load_seen()
     alerts = []
+    seen_ids = set()
     fetched_any = False
 
     for query in SEARCH_QUERIES:
@@ -401,7 +436,9 @@ def main() -> None:
             deal = evaluate_listing(item)
             if deal:
                 stats["hit"] += 1
-                alerts.append(deal)
+                if deal["id"] not in seen_ids:
+                    alerts.append(deal)
+                    seen_ids.add(deal["id"])
                 seen.add(deal["id"])
             else:
                 if not item.get("price") or item["price"] <= 0:
@@ -417,19 +454,19 @@ def main() -> None:
         return
 
     if alerts:
-        lines = ["DEAL-RADAR TREFFER:"]
-        for d in alerts[:15]:
+        blocks = ["DEAL-RADAR TREFFER:"]
+        for d in alerts[:20]:
             if d["kind"] == "DEAL":
-                lines.append(
+                blocks.append(
                     f"[DEAL +{d['profit']:.0f}€] {d['title']} | {d['price']:.0f} EUR "
                     f"(~{d['fair_value']} EUR, -{d['savings_pct']}%)\n  {d['url']}"
                 )
             else:
                 img_line = f"\n  Bild: {d['image_url']}" if d["image_url"] else ""
-                lines.append(
+                blocks.append(
                     f"[BILD-CHECK / GPU offen] {d['title']} | {d['price']:.0f} EUR\n  {d['url']}{img_line}"
                 )
-        send_telegram("\n".join(lines))
+        send_telegram("\n\n".join(blocks))
         save_seen(seen)
         print(f"{len(alerts)} Treffer gesendet.")
     else:
