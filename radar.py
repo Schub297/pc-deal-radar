@@ -15,39 +15,113 @@ SEARCH_QUERIES = [
     "pc",
 ]
 
-# Optional: URL-Parameter für Region/Sortierung (z. B. neueste zuerst)
+# Suchparameter (Tipp: für exakten 200-km-Umkreis um 09496 Marienberg
+# kannst du die URL auf Kleinanzeigen filtern und locationId/radius ergänzen)
 EXTRA_QUERY_PARAMS = {
     "sortingField": "SORTING_DATE",
+    "radius": "200",
 }
 
-# Referenzpreise (Richtwerte in EUR)
+# Aus Sheet: gpu_preise (2)
 GPU_PREISE = {
-    "rtx 4090": 1450,
-    "rtx 4080": 820,
-    "rtx 4070 ti super": 650,
-    "rtx 4070": 430,
-    "rtx 3080": 360,
-    "rx 7900 xtx": 740,
-    "rx 7800 xt": 390,
+    "rtx 5090": 3200,
+    "rtx 5080": 1450,
+    "rtx 5070 ti": 1100,
+    "rtx 5070": 720,
+    "rtx 5060 ti 16gb": 600,
+    "rtx 5060 ti 8gb": 430,
+    "rtx 5060 ti": 430,  # vorsichtiger Standardwert bei fehlender VRAM-Angabe
+    "rtx 5060": 390,
+    "rtx 5050": 280,
+    "rtx 4070 super": 460,
+    "rtx 4070": 420,
+    "rtx 4060 ti": 300,
+    "rtx 4060": 230,
+    "rtx 3080": 320,
+    "rtx 3070 ti": 260,
+    "rtx 3070": 240,
+    "rtx 3060 ti": 200,
+    "rtx 3060 12gb": 170,
+    "rtx 3060": 170,
+    "rtx 2080 ti": 230,
+    "rtx 2080 super": 180,
+    "rtx 2080": 160,
+    "rtx 2070 super": 150,
+    "rtx 2070": 130,
+    "rtx 2060 super": 120,
+    "rtx 2060": 95,
+    "rx 7900 xt": 550,
+    "rx 7900 gre": 460,
+    "rx 7800 xt": 380,
+    "rx 7700 xt": 310,
+    "rx 7600 xt": 230,
+    "rx 7600": 190,
+    "rx 6950 xt": 360,
+    "rx 6900 xt": 330,
+    "rx 6800 xt": 290,
+    "rx 6800": 260,
+    "rx 6750 xt": 230,
+    "rx 6700 xt": 210,
+    "rx 6650 xt": 160,
+    "rx 6600 xt": 150,
+    "rx 6600": 130,
 }
 
+# Aus Sheet: ryzen
 CPU_PREISE = {
-    "ryzen 7 7800x3d": 300,
-    "ryzen 7 5800x3d": 220,
-    "ryzen 5 7600": 150,
-    "i7-14700k": 310,
-    "i5-13600k": 190,
+    "ryzen 7 9800x3d": 300,
+    "9800x3d": 300,
+    "ryzen 9 9950x3d": 500,
+    "9950x3d": 500,
+    "ryzen 9 9900x3d": 350,
+    "9900x3d": 350,
+    "ryzen 7 7800x3d": 220,
+    "7800x3d": 220,
+    "ryzen 9 7950x3d": 290,
+    "7950x3d": 290,
+    "ryzen 9 7900x3d": 300,
+    "7900x3d": 300,
+    "ryzen 7 5800x3d": 270,
+    "5800x3d": 270,
+    "ryzen 7 5700x3d": 270,
+    "5700x3d": 270,
+    # Standard AM5 (Ryzen 7000/9000) -> 140 EUR
+    "7500f": 140,
+    "7600x": 140,
+    "7600": 140,
+    "7700x": 140,
+    "7700": 140,
+    "9600x": 140,
+    "9700x": 140,
+    # Standard AM4 (Ryzen 5000) -> 80 EUR
+    "5500": 80,
+    "5600x": 80,
+    "5600": 80,
+    "5700x": 80,
+    "5800x": 80,
+    "5900x": 80,
+    "5950x": 80,
+    # Aeltere CPU (Ryzen 1000-3000 / alte Intel) -> 30 EUR
+    "2600": 30,
+    "3600": 30,
+    "3700x": 30,
+    "i5-9400": 30,
+    "i5 9400": 30,
 }
 
+# Aus Sheet: ram
 RAM_REST_PC = {
-    "ddr5 32gb": 85,
-    "ddr4 32gb": 50,
-    "ddr4 16gb": 25,
-    "rest_pc_basis": 140,
+    "64gb ddr5": 750,
+    "32gb ddr5": 380,
+    "16gb ddr5": 170,
+    "32gb ddr4": 150,
+    "16gb ddr4": 70,
+    "8gb": -50,
+    "rest_pc_basis": 140,  # Pauschale für Gehäuse, Netzteil, SSD, Mainboard bei Komplett-PCs
 }
 
-DEAL_FACTOR = 0.75  # Bekannte Hardware: Alarm ab <= 75 % Marktwert
-UNKNOWN_GPU_MAX_PRICE = 3000.0  # PCs ohne GPU im Titel bis hierhin als Bild-Check
+MIN_PROFIT_EUR = 100.0  # Aus Excel: Mindestgewinn 100 €
+UNKNOWN_GPU_MAX_PRICE = 2000.0  # PCs ohne GPU im Titel bis hierhin als Bild-Check
 
 BLACKLIST = (
     "tisch",
@@ -95,6 +169,14 @@ def load_seen() -> set[str]:
 def save_seen(seen: set[str]) -> None:
     with open(SEEN_FILE, "w", encoding="utf-8") as f:
         json.dump(sorted(seen), f, indent=2)
+
+
+def normalize_text(text: str) -> str:
+    lower = text.lower()
+    lower = re.sub(r"(\d+)\s*gb", r"\1gb", lower)  # "16 GB" -> "16gb"
+    lower = re.sub(r"[()/,]", " ", lower)
+    lower = re.sub(r"\s+", " ", lower).strip()
+    return lower
 
 
 def build_search_url(query: str) -> str:
@@ -183,14 +265,30 @@ def parse_listings(html: str) -> list[dict]:
 
 
 def match_price(text: str, table: dict[str, int]) -> tuple[str | None, int]:
-    lower = text.lower()
+    norm = normalize_text(text)
     best_name = None
     best_price = 0
     for name, price in table.items():
-        if name in lower and len(name) > len(best_name or ""):
+        if name in norm and len(name) > len(best_name or ""):
             best_name = name
             best_price = price
     return best_name, best_price
+
+
+def match_ram(text: str) -> int:
+    norm = normalize_text(text)
+    checks = [
+        (("64gb ddr5", "ddr5 64gb"), RAM_REST_PC["64gb ddr5"]),
+        (("32gb ddr5", "ddr5 32gb"), RAM_REST_PC["32gb ddr5"]),
+        (("16gb ddr5", "ddr5 16gb"), RAM_REST_PC["16gb ddr5"]),
+        (("32gb ddr4", "ddr4 32gb"), RAM_REST_PC["32gb ddr4"]),
+        (("16gb ddr4", "ddr4 16gb"), RAM_REST_PC["16gb ddr4"]),
+        (("8gb ram", "8gb ddr4", "8gb ddr5", "ddr4 8gb"), RAM_REST_PC["8gb"]),
+    ]
+    for patterns, value in checks:
+        if any(p in norm for p in patterns):
+            return value
+    return 0
 
 
 def evaluate_listing(listing: dict) -> dict | None:
@@ -205,21 +303,17 @@ def evaluate_listing(listing: dict) -> dict | None:
 
     gpu_name, gpu_val = match_price(title, GPU_PREISE)
     cpu_name, cpu_val = match_price(title, CPU_PREISE)
-
-    ram_val = 0
-    for key in ("ddr5 32gb", "ddr4 32gb", "ddr4 16gb"):
-        if key in lower:
-            ram_val = RAM_REST_PC[key]
-            break
+    ram_val = match_ram(title)
 
     is_pc = any(w in lower for w in PC_HINT_WORDS)
     rest_val = RAM_REST_PC["rest_pc_basis"] if (is_pc and (gpu_val or cpu_val)) else 0
     fair_value = gpu_val + cpu_val + ram_val + rest_val
 
-    # Stufe 1: Bekannte Hardware gegen Marktwert prüfen
+    # Stufe 1: Bekannte Hardware gegen Marktwert + Mindestgewinn (100 €) prüfen
     if fair_value > 0:
-        if price <= fair_value * DEAL_FACTOR:
-            savings_pct = round((1 - (price / fair_value)) * 100)
+        profit = fair_value - price
+        if profit >= MIN_PROFIT_EUR:
+            savings_pct = round((profit / fair_value) * 100)
             parts = [p for p in (gpu_name, cpu_name) if p]
             return {
                 "kind": "DEAL",
@@ -227,6 +321,7 @@ def evaluate_listing(listing: dict) -> dict | None:
                 "title": title,
                 "price": price,
                 "fair_value": fair_value,
+                "profit": profit,
                 "savings_pct": savings_pct,
                 "parts": ", ".join(parts) if parts else "Hardware",
                 "url": listing["url"],
@@ -277,10 +372,10 @@ def main() -> None:
 
     if alerts:
         lines = ["DEAL-RADAR TREFFER:"]
-        for d in alerts[:15]:  # Telegram-Spam begrenzen
+        for d in alerts[:15]:
             if d["kind"] == "DEAL":
                 lines.append(
-                    f"[DEAL] {d['title']} | {d['price']:.0f} EUR "
+                    f"[DEAL +{d['profit']:.0f}€] {d['title']} | {d['price']:.0f} EUR "
                     f"(~{d['fair_value']} EUR, -{d['savings_pct']}%)\n  {d['url']}"
                 )
             else:
