@@ -186,7 +186,7 @@ def fetch_html(url: str) -> str | None:
 
 
 def parse_price_eur(raw: str) -> float | None:
-    cleaned = raw.replace(".", "").replace(",", ".").strip()
+    cleaned = raw.replace("\xa0", " ").replace(".", "").replace(",", ".").strip()
     match = re.search(r"(\d+(?:\.\d+)?)", cleaned)
     if not match:
         return None
@@ -210,7 +210,11 @@ def extract_title_and_url(block: str) -> tuple[str, str] | None:
                 return title, url
 
     candidates = []
-    for href, inner in re.findall(r'<a\b[^>]*href="(/s-anzeige/[^"]+)"[^>]*>(.*?)</a>', block, flags=re.S | re.I):
+    for href, inner in re.findall(
+        r'<a\b[^>]*href="(/s-anzeige/[^"]+)"[^>]*>(.*?)</a>',
+        block,
+        flags=re.S | re.I,
+    ):
         text = re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", inner))).strip()
         if len(text) >= 4 and not text.isdigit():
             candidates.append((len(text), href, text))
@@ -234,8 +238,8 @@ def extract_price(block: str, debug_first: bool = False) -> float | None:
             if val is not None and val > 0:
                 return val
 
-    plain = re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", block)))
-    m_eur = re.search(r"(\d[\d\.,]*)\s*(?:€|EUR|Euro)\b", plain, flags=re.I)
+    plain = re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", block)).replace("\xa0", " "))
+    m_eur = re.search(r"(\d[\d\.,]*)\s*(?:€|EUR\b|Euro\b)", plain, flags=re.I)
     if m_eur:
         val = parse_price_eur(m_eur.group(1))
         if val is not None and val > 0:
