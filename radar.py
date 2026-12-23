@@ -47,7 +47,7 @@ RAM_REST_PC = {
 }
 
 DEAL_FACTOR = 0.75  # Bekannte Hardware: Alarm ab <= 75 % Marktwert
-UNKNOWN_GPU_MAX_PRICE = 500.0  # PCs ohne GPU im Titel bis hierhin als Bild-Check
+UNKNOWN_GPU_MAX_PRICE = 3000.0  # PCs ohne GPU im Titel bis hierhin als Bild-Check
 
 BLACKLIST = (
     "tisch",
