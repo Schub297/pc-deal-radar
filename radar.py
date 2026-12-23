@@ -377,4 +377,242 @@ def extract_title_and_url(block: str) -> tuple[str, str] | None:
     if not candidates:
         return None
     _, href, title = max(candidates, key=lambda x: x[0])
-    url = href if href.startswith("http") else f"
+    url = href if href.startswith("http") else f"https://www.kleinanzeigen.de{href}"
+    return title, url
+
+
+def extract_price(block: str, debug_first: bool = False) -> float | None:
+    patterns = [
+        r'data-testid="ad-price"[^>]*>(.*?)</(?:p|span|div|strong)',
+        r'class="[^"]*aditem-main--middle--price[^"]*"[^>]*>(.*?)</(?:p|span|div|strong)',
+        r'class="[^"]*price[^"]*"[^>]*>(.*?)</(?:p|span|div|strong)',
+    ]
+    for pat in patterns:
+        for m in re.finditer(pat, block, flags=re.S | re.I):
+            raw = re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", m.group(1)))).strip()
+            val = parse_price_eur(raw)
+            if val is not None and val > 0:
+                return val
+
+    plain = re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", block)).replace("\xa0", " "))
+    m_eur = re.search(r"(\d[\d\.,]*)\s*(?:€|EUR\b|Euro\b)", plain, flags=re.I)
+    if m_eur:
+        val = parse_price_eur(m_eur.group(1))
+        if val is not None and val > 0:
+            return val
+
+    if debug_first:
+        price_snip = re.search(r".{0,120}(?:price|€|euro|vb).{0,120}", plain, flags=re.I)
+        print("[PRICE-DEBUG]", price_snip.group(0) if price_snip else plain[:250], flush=True)
+    return None
+
+
+def parse_ka_listings(html: str) -> list[dict]:
+    articles = re.findall(
+        r'<article\b[^>]*data-adid="(\d+)"[^>]*>(.*?)</article>',
+        html,
+        flags=re.S | re.I,
+    )
+    if not articles:
+        ad_ids = sorted(set(re.findall(r'data-adid="(\d+)"', html)))
+        title_tag = re.search(r"<title[^>]*>(.*?)</title>", html, flags=re.S | re.I)
+        title_txt = re.sub(r"\s+", " ", unescape(title_tag.group(1))).strip() if title_tag else "?"
+        print(f"[DEBUG] KA HTML-Laenge={len(html)}, Title='{title_txt}', data-adid Treffer={len(ad_ids)}", flush=True)
+        return []
+
+    results = []
+    for idx, (ad_id, block) in enumerate(articles):
+        title_url = extract_title_and_url(block)
+        if not title_url:
+            continue
+        title, url = title_url
+        price = extract_price(block, debug_first=(idx == 0))
+
+        img_match = re.search(
+            r'(?:data-src|src)="(https://img\.kleinanzeigen\.de/[^"]+)"',
+            block,
+            flags=re.I,
+        )
+        image_url = unescape(img_match.group(1)) if img_match else ""
+
+        results.append(
+            {
+                "source": "KA",
+                "id": f"ka-{ad_id}",
+                "title": title,
+                "price": price,
+                "url": url,
+                "image_url": image_url,
+            }
+        )
+
+    if results:
+        print("[SAMPLE][KA]", results[0]["title"], "| price=", results[0]["price"], "|", results[0]["url"], flush=True)
+    return results
+
+
+def match_price(text: str, table: dict[str, int]) -> tuple[str | None, int]:
+    norm = normalize_text(text)
+    best_name = None
+    best_price = 0
+    for name, price in table.items():
+        if name in norm and len(name) > len(best_name or ""):
+            best_name = name
+            best_price = price
+    return best_name, best_price
+
+
+def match_ram(text: str) -> int:
+    norm = normalize_text(text)
+    checks = [
+        (("64gb ddr5", "ddr5 64gb"), RAM_REST_PC["64gb ddr5"]),
+        (("32gb ddr5", "ddr5 32gb"), RAM_REST_PC["32gb ddr5"]),
+        (("16gb ddr5", "ddr5 16gb"), RAM_REST_PC["16gb ddr5"]),
+        (("32gb ddr4", "ddr4 32gb"), RAM_REST_PC["32gb ddr4"]),
+        (("16gb ddr4", "ddr4 16gb"), RAM_REST_PC["16gb ddr4"]),
+        (("8gb ram", "8gb ddr4", "8gb ddr5", "ddr4 8gb"), RAM_REST_PC["8gb"]),
+    ]
+    for patterns, value in checks:
+        if any(p in norm for p in patterns):
+            return value
+    return 0
+
+
+def evaluate_listing(listing: dict) -> dict | None:
+    title = listing["title"]
+    price = listing.get("price")
+
+    if price is None or price < MIN_PRICE_EUR:
+        return None
+    if not has_pc_word(title):
+        return None
+
+    gpu_name, gpu_val = match_price(title, GPU_PREISE)
+    cpu_name, cpu_val = match_price(title, CPU_PREISE)
+    ram_val = match_ram(title)
+
+    rest_val = RAM_REST_PC["rest_pc_basis"] if (gpu_val or cpu_val) else 0
+    fair_value = gpu_val + cpu_val + ram_val + rest_val
+
+    if fair_value > 0:
+        profit = fair_value - price
+        if profit >= MIN_PROFIT_EUR:
+            savings_pct = round((profit / fair_value) * 100)
+            parts = [p for p in (gpu_name, cpu_name) if p]
+            return {
+                "source": listing.get("source", "KA"),
+                "kind": "DEAL",
+                "id": listing["id"],
+                "title": title,
+                "price": price,
+                "fair_value": fair_value,
+                "profit": profit,
+                "savings_pct": savings_pct,
+                "parts": ", ".join(parts) if parts else "Hardware",
+                "url": listing["url"],
+                "image_url": listing.get("image_url", ""),
+            }
+        return None
+
+    if price <= UNKNOWN_GPU_MAX_PRICE:
+        return {
+            "source": listing.get("source", "KA"),
+            "kind": "BILD-CHECK",
+            "id": listing["id"],
+            "title": title,
+            "price": price,
+            "url": listing["url"],
+            "image_url": listing.get("image_url", ""),
+        }
+
+    return None
+
+
+def process_listings(
+    query: str,
+    source_label: str,
+    listings: list[dict],
+    seen: set[str],
+    seen_ids: set[str],
+    alerts: list[dict],
+) -> None:
+    print(f"[INFO] [{source_label}] '{query}': {len(listings)} Treffer geparst.", flush=True)
+    stats = {"seen": 0, "low_price": 0, "no_pc": 0, "filtered": 0, "hit": 0}
+    for item in listings:
+        if item["id"] in seen:
+            stats["seen"] += 1
+            continue
+        price = item.get("price")
+        if price is None or price < MIN_PRICE_EUR:
+            stats["low_price"] += 1
+            continue
+        if not has_pc_word(item["title"]):
+            stats["no_pc"] += 1
+            continue
+
+        deal = evaluate_listing(item)
+        if deal:
+            stats["hit"] += 1
+            if deal["id"] not in seen_ids:
+                alerts.append(deal)
+                seen_ids.add(deal["id"])
+            seen.add(deal["id"])
+        else:
+            stats["filtered"] += 1
+    print(f"[STATS] [{source_label}] '{query}': {stats}", flush=True)
+
+
+def main() -> None:
+    seen = load_seen()
+    alerts = []
+    seen_ids = set()
+    fetched_any = False
+
+    ebay_token = get_ebay_app_token() if ENABLE_EBAY else None
+
+    for query in SEARCH_QUERIES:
+        ka_url = build_ka_search_url(query)
+        ka_html = fetch_html(ka_url, source_name="KA")
+        if not ka_html and LOCATION_ID:
+            print(f"[WARN] Ortsfilter-Abruf fehlgeschlagen, Fallback ohne Ort fuer '{query}'.", flush=True)
+            fallback_params = urllib.parse.urlencode({"sortingField": "SORTING_DATE"})
+            slug = urllib.parse.quote(query.strip().lower().replace(" ", "-"))
+            ka_html = fetch_html(f"https://www.kleinanzeigen.de/s-{slug}/k0?{fallback_params}", source_name="KA")
+        if ka_html:
+            fetched_any = True
+            ka_listings = parse_ka_listings(ka_html)
+            process_listings(query, "KA", ka_listings, seen, seen_ids, alerts)
+
+        if ENABLE_EBAY and ebay_token:
+            ebay_listings = fetch_ebay_api_listings(query, ebay_token)
+            if ebay_listings:
+                fetched_any = True
+                process_listings(query, "EBAY", ebay_listings, seen, seen_ids, alerts)
+
+    if not fetched_any:
+        print("[INFO] Keine Suchseite abrufbar (vermutlich Cloud-IP geblockt). Kein Abbruch.", flush=True)
+        return
+
+    if alerts:
+        blocks = ["DEAL-RADAR TREFFER:"]
+        for d in alerts[:20]:
+            src = d.get("source", "KA")
+            if d["kind"] == "DEAL":
+                blocks.append(
+                    f"[{src}][DEAL +{d['profit']:.0f}€] {d['title']} | {d['price']:.0f} EUR "
+                    f"(~{d['fair_value']} EUR, -{d['savings_pct']}%)\n  {d['url']}"
+                )
+            else:
+                img_line = f"\n  Bild: {d['image_url']}" if d["image_url"] else ""
+                blocks.append(
+                    f"[{src}][BILD-CHECK / GPU offen] {d['title']} | {d['price']:.0f} EUR\n  {d['url']}{img_line}"
+                )
+        send_telegram("\n\n".join(blocks))
+        save_seen(seen)
+        print(f"{len(alerts)} Treffer gesendet.", flush=True)
+    else:
+        print("Keine neuen Deals oder Bild-Checks.", flush=True)
+
+
+if __name__ == "__main__":
+    main()
