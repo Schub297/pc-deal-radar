@@ -16,6 +16,8 @@ SEARCH_QUERIES = [
     "pc",
 ]
 
+ENABLE_EBAY = True
+
 LOCATION_SLUG = "marienberg"
 LOCATION_ID = "11546"
 RADIUS_KM = 200
@@ -212,7 +214,7 @@ def has_pc_word(text: str) -> bool:
     return re.search(r"\bpc\b", text.lower()) is not None
 
 
-def build_search_url(query: str) -> str:
+def build_ka_search_url(query: str) -> str:
     slug = urllib.parse.quote(query.strip().lower().replace(" ", "-"))
     params = urllib.parse.urlencode(EXTRA_QUERY_PARAMS)
     if LOCATION_ID:
@@ -221,7 +223,18 @@ def build_search_url(query: str) -> str:
     return f"https://www.kleinanzeigen.de/s-{slug}/k0?{params}"
 
 
-def fetch_html(url: str) -> str | None:
+def build_ebay_search_url(query: str) -> str:
+    params = urllib.parse.urlencode(
+        {
+            "_nkw": query.strip(),
+            "_sop": "10",  # Neu eingestellt zuerst
+            "LH_BIN": "1",  # Sofort-Kaufen (kein Ortsfilter nötig)
+        }
+    )
+    return f"https://www.ebay.de/sch/i.html?{params}"
+
+
+def fetch_html(url: str, source_name: str = "HTML") -> str | None:
     print(f"[URL] {url}", flush=True)
     headers = {
         "User-Agent": (
@@ -237,12 +250,12 @@ def fetch_html(url: str) -> str | None:
         with urllib.request.urlopen(req, timeout=20) as resp:
             html = resp.read().decode("utf-8", errors="ignore")
     except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as exc:
-        print(f"[WARN] Abruf fehlgeschlagen ({url}): {exc}", flush=True)
+        print(f"[WARN] {source_name}-Abruf fehlgeschlagen ({url}): {exc}", flush=True)
         return None
 
     lower = html.lower()
-    if "captcha" in lower or "roboter" in lower or len(html) < 5000:
-        print(f"[WARN] Vermutlich Blockade/Captcha oder Leerseite bei {url}", flush=True)
+    if "captcha" in lower or "roboter" in lower or "splashui/captcha" in lower or len(html) < 5000:
+        print(f"[WARN] Vermutlich Blockade/Captcha oder Leerseite bei {source_name}: {url}", flush=True)
         return None
     return html
 
@@ -313,7 +326,7 @@ def extract_price(block: str, debug_first: bool = False) -> float | None:
     return None
 
 
-def parse_listings(html: str) -> list[dict]:
+def parse_ka_listings(html: str) -> list[dict]:
     articles = re.findall(
         r'<article\b[^>]*data-adid="(\d+)"[^>]*>(.*?)</article>',
         html,
@@ -328,7 +341,7 @@ def parse_listings(html: str) -> list[dict]:
             else "?"
         )
         print(
-            f"[DEBUG] HTML-Länge={len(html)}, Title='{title_txt}', "
+            f"[DEBUG] KA HTML-Länge={len(html)}, Title='{title_txt}', "
             f"data-adid Treffer={len(ad_ids)}",
             flush=True,
         )
@@ -351,6 +364,7 @@ def parse_listings(html: str) -> list[dict]:
 
         results.append(
             {
+                "source": "KA",
                 "id": f"ka-{ad_id}",
                 "title": title,
                 "price": price,
@@ -360,7 +374,73 @@ def parse_listings(html: str) -> list[dict]:
         )
 
     if results:
-        print("[SAMPLE]", results[0]["title"], "| price=", results[0]["price"], "|", results[0]["url"], flush=True)
+        print("[SAMPLE][KA]", results[0]["title"], "| price=", results[0]["price"], "|", results[0]["url"], flush=True)
+    return results
+
+
+def parse_ebay_listings(html: str) -> list[dict]:
+    items = re.findall(
+        r'<li\b[^>]*class="[^"]*s-item[^"]*"[^>]*>(.*?)</li>',
+        html,
+        flags=re.S | re.I,
+    )
+    results = []
+    for block in items:
+        link_match = re.search(
+            r'<a\b[^>]*class="[^"]*s-item__link[^"]*"[^>]*href="(https://www\.ebay\.de/itm/[^"?]+(?:\?[^"]*)?)"[^>]*>(.*?)</a>',
+            block,
+            flags=re.S | re.I,
+        )
+        if not link_match:
+            continue
+        url = unescape(link_match.group(1).split("?")[0])
+        id_match = re.search(r"/itm/(\d+)", url)
+        if not id_match:
+            continue
+        item_id = id_match.group(1)
+
+        title_match = re.search(
+            r'class="[^"]*s-item__title[^"]*"[^>]*>(.*?)</(?:span|div|h\d)',
+            block,
+            flags=re.S | re.I,
+        )
+        raw_title = title_match.group(1) if title_match else link_match.group(2)
+        title = re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", raw_title))).strip()
+        title = re.sub(r"^Neues Angebot\s*", "", title, flags=re.I).strip()
+        if not title or "shop on ebay" in title.lower():
+            continue
+
+        price = None
+        price_match = re.search(
+            r'class="[^"]*s-item__price[^"]*"[^>]*>(.*?)</(?:span|div)',
+            block,
+            flags=re.S | re.I,
+        )
+        if price_match:
+            raw_price = re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", price_match.group(1)))).strip()
+            if "bis" not in raw_price.lower():
+                price = parse_price_eur(raw_price)
+
+        img_match = re.search(
+            r'(?:data-src|src)="(https://i\.ebayimg\.com/[^"]+)"',
+            block,
+            flags=re.I,
+        )
+        image_url = unescape(img_match.group(1)) if img_match else ""
+
+        results.append(
+            {
+                "source": "EBAY",
+                "id": f"eb-{item_id}",
+                "title": title,
+                "price": price,
+                "url": url,
+                "image_url": image_url,
+            }
+        )
+
+    if results:
+        print("[SAMPLE][EBAY]", results[0]["title"], "| price=", results[0]["price"], "|", results[0]["url"], flush=True)
     return results
 
 
@@ -413,6 +493,7 @@ def evaluate_listing(listing: dict) -> dict | None:
             savings_pct = round((profit / fair_value) * 100)
             parts = [p for p in (gpu_name, cpu_name) if p]
             return {
+                "source": listing.get("source", "KA"),
                 "kind": "DEAL",
                 "id": listing["id"],
                 "title": title,
@@ -428,6 +509,7 @@ def evaluate_listing(listing: dict) -> dict | None:
 
     if price <= UNKNOWN_GPU_MAX_PRICE:
         return {
+            "source": listing.get("source", "KA"),
             "kind": "BILD-CHECK",
             "id": listing["id"],
             "title": title,
@@ -439,6 +521,37 @@ def evaluate_listing(listing: dict) -> dict | None:
     return None
 
 
+def process_listings(
+    query: str,
+    source_label: str,
+    listings: list[dict],
+    seen: set[str],
+    seen_ids: set[str],
+    alerts: list[dict],
+) -> None:
+    print(f"[INFO] [{source_label}] '{query}': {len(listings)} Treffer geparst.", flush=True)
+    stats = {"seen": 0, "no_price": 0, "no_pc": 0, "filtered": 0, "hit": 0}
+    for item in listings:
+        if item["id"] in seen:
+            stats["seen"] += 1
+            continue
+        deal = evaluate_listing(item)
+        if deal:
+            stats["hit"] += 1
+            if deal["id"] not in seen_ids:
+                alerts.append(deal)
+                seen_ids.add(deal["id"])
+            seen.add(deal["id"])
+        else:
+            if not item.get("price") or item["price"] <= 0:
+                stats["no_price"] += 1
+            elif not has_pc_word(item["title"]):
+                stats["no_pc"] += 1
+            else:
+                stats["filtered"] += 1
+    print(f"[STATS] [{source_label}] '{query}': {stats}", flush=True)
+
+
 def main() -> None:
     seen = load_seen()
     alerts = []
@@ -446,40 +559,25 @@ def main() -> None:
     fetched_any = False
 
     for query in SEARCH_QUERIES:
-        url = build_search_url(query)
-        html = fetch_html(url)
-        if not html and LOCATION_ID:
+        ka_url = build_ka_search_url(query)
+        ka_html = fetch_html(ka_url, source_name="KA")
+        if not ka_html and LOCATION_ID:
             print(f"[WARN] Ortsfilter-Abruf fehlgeschlagen, Fallback ohne Ort für '{query}'.", flush=True)
             fallback_params = urllib.parse.urlencode({"sortingField": "SORTING_DATE"})
             slug = urllib.parse.quote(query.strip().lower().replace(" ", "-"))
-            html = fetch_html(f"https://www.kleinanzeigen.de/s-{slug}/k0?{fallback_params}")
-        if not html:
-            continue
-        fetched_any = True
+            ka_html = fetch_html(f"https://www.kleinanzeigen.de/s-{slug}/k0?{fallback_params}", source_name="KA")
+        if ka_html:
+            fetched_any = True
+            ka_listings = parse_ka_listings(ka_html)
+            process_listings(query, "KA", ka_listings, seen, seen_ids, alerts)
 
-        listings = parse_listings(html)
-        print(f"[INFO] '{query}': {len(listings)} Treffer geparst.", flush=True)
-
-        stats = {"seen": 0, "no_price": 0, "no_pc": 0, "filtered": 0, "hit": 0}
-        for item in listings:
-            if item["id"] in seen:
-                stats["seen"] += 1
-                continue
-            deal = evaluate_listing(item)
-            if deal:
-                stats["hit"] += 1
-                if deal["id"] not in seen_ids:
-                    alerts.append(deal)
-                    seen_ids.add(deal["id"])
-                seen.add(deal["id"])
-            else:
-                if not item.get("price") or item["price"] <= 0:
-                    stats["no_price"] += 1
-                elif not has_pc_word(item["title"]):
-                    stats["no_pc"] += 1
-                else:
-                    stats["filtered"] += 1
-        print(f"[STATS] '{query}': {stats}", flush=True)
+        if ENABLE_EBAY:
+            ebay_url = build_ebay_search_url(query)
+            ebay_html = fetch_html(ebay_url, source_name="EBAY")
+            if ebay_html:
+                fetched_any = True
+                ebay_listings = parse_ebay_listings(ebay_html)
+                process_listings(query, "EBAY", ebay_listings, seen, seen_ids, alerts)
 
     if not fetched_any:
         print("[INFO] Keine Suchseite abrufbar (vermutlich Cloud-IP geblockt). Kein Abbruch.", flush=True)
@@ -488,15 +586,16 @@ def main() -> None:
     if alerts:
         blocks = ["DEAL-RADAR TREFFER:"]
         for d in alerts[:20]:
+            src = d.get("source", "KA")
             if d["kind"] == "DEAL":
                 blocks.append(
-                    f"[DEAL +{d['profit']:.0f}€] {d['title']} | {d['price']:.0f} EUR "
+                    f"[{src}][DEAL +{d['profit']:.0f}€] {d['title']} | {d['price']:.0f} EUR "
                     f"(~{d['fair_value']} EUR, -{d['savings_pct']}%)\n  {d['url']}"
                 )
             else:
                 img_line = f"\n  Bild: {d['image_url']}" if d["image_url"] else ""
                 blocks.append(
-                    f"[BILD-CHECK / GPU offen] {d['title']} | {d['price']:.0f} EUR\n  {d['url']}{img_line}"
+                    f"[{src}][BILD-CHECK / GPU offen] {d['title']} | {d['price']:.0f} EUR\n  {d['url']}{img_line}"
                 )
         send_telegram("\n\n".join(blocks))
         save_seen(seen)
