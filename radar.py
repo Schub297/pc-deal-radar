@@ -16,7 +16,8 @@ SEARCH_QUERIES = [
     "pc",
 ]
 
-ENABLE_EBAY = True
+# eBay blockt GitHub-Actions-IPs per HTML-Scraping mit 403; bei API-Umstellung wieder aktivieren
+ENABLE_EBAY = False
 
 LOCATION_SLUG = "marienberg"
 LOCATION_ID = "11546"
@@ -227,8 +228,8 @@ def build_ebay_search_url(query: str) -> str:
     params = urllib.parse.urlencode(
         {
             "_nkw": query.strip(),
-            "_sop": "10",  # Neu eingestellt zuerst
-            "LH_BIN": "1",  # Sofort-Kaufen (kein Ortsfilter nötig)
+            "_sop": "10",
+            "LH_BIN": "1",
         }
     )
     return f"https://www.ebay.de/sch/i.html?{params}"
