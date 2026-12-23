@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -124,10 +125,10 @@ RAM_REST_PC = {
 
 MIN_PROFIT_EUR = 100.0  # Aus Excel: Mindestgewinn 100 €
 UNKNOWN_GPU_MAX_PRICE = 2000.0  # PCs ohne GPU im Titel bis hierhin als Bild-Check
-MAX_TELEGRAM_CHARS = 3500
+MAX_TELEGRAM_CHARS = 3000
 
 
-def _post_telegram_chunk(text: str) -> None:
+def _post_telegram_chunk(text: str, retries: int = 3) -> None:
     url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
     payload = urllib.parse.urlencode(
         {
@@ -136,14 +137,30 @@ def _post_telegram_chunk(text: str) -> None:
             "disable_web_page_preview": "true",
         }
     ).encode("utf-8")
-    req = urllib.request.Request(url, data=payload, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            resp.read()
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="ignore")
-        print(f"[ERROR] Telegram API {exc.code}: {body}")
-        raise
+    headers = {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Connection": "close",
+    }
+
+    for attempt in range(1, retries + 1):
+        req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                resp.read()
+            return
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="ignore")
+            print(f"[ERROR] Telegram API {exc.code}: {body}", flush=True)
+            if exc.code in (429, 500, 502, 503, 504) and attempt < retries:
+                time.sleep(2 * attempt)
+                continue
+            raise
+        except (urllib.error.URLError, TimeoutError, ConnectionResetError, OSError) as exc:
+            print(f"[WARN] Telegram-Versuch {attempt}/{retries} fehlgeschlagen: {exc}", flush=True)
+            if attempt < retries:
+                time.sleep(2 * attempt)
+                continue
+            raise
 
 
 def send_telegram(text: str) -> None:
@@ -165,7 +182,9 @@ def send_telegram(text: str) -> None:
     if current:
         chunks.append(current)
 
-    for chunk in chunks:
+    for idx, chunk in enumerate(chunks):
+        if idx > 0:
+            time.sleep(0.5)
         _post_telegram_chunk(chunk)
 
 
@@ -203,6 +222,7 @@ def build_search_url(query: str) -> str:
 
 
 def fetch_html(url: str) -> str | None:
+    print(f"[URL] {url}", flush=True)
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -217,12 +237,12 @@ def fetch_html(url: str) -> str | None:
         with urllib.request.urlopen(req, timeout=20) as resp:
             html = resp.read().decode("utf-8", errors="ignore")
     except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as exc:
-        print(f"[WARN] Abruf fehlgeschlagen ({url}): {exc}")
+        print(f"[WARN] Abruf fehlgeschlagen ({url}): {exc}", flush=True)
         return None
 
     lower = html.lower()
     if "captcha" in lower or "roboter" in lower or len(html) < 5000:
-        print(f"[WARN] Vermutlich Blockade/Captcha oder Leerseite bei {url}")
+        print(f"[WARN] Vermutlich Blockade/Captcha oder Leerseite bei {url}", flush=True)
         return None
     return html
 
@@ -289,7 +309,7 @@ def extract_price(block: str, debug_first: bool = False) -> float | None:
 
     if debug_first:
         price_snip = re.search(r".{0,120}(?:price|€|euro|vb).{0,120}", plain, flags=re.I)
-        print("[PRICE-DEBUG]", price_snip.group(0) if price_snip else plain[:250])
+        print("[PRICE-DEBUG]", price_snip.group(0) if price_snip else plain[:250], flush=True)
     return None
 
 
@@ -309,7 +329,8 @@ def parse_listings(html: str) -> list[dict]:
         )
         print(
             f"[DEBUG] HTML-Länge={len(html)}, Title='{title_txt}', "
-            f"data-adid Treffer={len(ad_ids)}"
+            f"data-adid Treffer={len(ad_ids)}",
+            flush=True,
         )
         return []
 
@@ -339,7 +360,7 @@ def parse_listings(html: str) -> list[dict]:
         )
 
     if results:
-        print("[SAMPLE]", results[0]["title"], "| price=", results[0]["price"], "|", results[0]["url"])
+        print("[SAMPLE]", results[0]["title"], "| price=", results[0]["price"], "|", results[0]["url"], flush=True)
     return results
 
 
@@ -386,7 +407,6 @@ def evaluate_listing(listing: dict) -> dict | None:
     rest_val = RAM_REST_PC["rest_pc_basis"] if (gpu_val or cpu_val) else 0
     fair_value = gpu_val + cpu_val + ram_val + rest_val
 
-    # Stufe 1: Bekannte Hardware gegen Marktwert + Mindestgewinn (100 €) prüfen
     if fair_value > 0:
         profit = fair_value - price
         if profit >= MIN_PROFIT_EUR:
@@ -406,7 +426,6 @@ def evaluate_listing(listing: dict) -> dict | None:
             }
         return None
 
-    # Stufe 2: Unbekannte GPU -> nicht verwerfen, sondern als Bild-Check melden
     if price <= UNKNOWN_GPU_MAX_PRICE:
         return {
             "kind": "BILD-CHECK",
@@ -430,7 +449,7 @@ def main() -> None:
         url = build_search_url(query)
         html = fetch_html(url)
         if not html and LOCATION_ID:
-            print(f"[WARN] Ortsfilter-Abruf fehlgeschlagen, Fallback ohne Ort für '{query}'.")
+            print(f"[WARN] Ortsfilter-Abruf fehlgeschlagen, Fallback ohne Ort für '{query}'.", flush=True)
             fallback_params = urllib.parse.urlencode({"sortingField": "SORTING_DATE"})
             slug = urllib.parse.quote(query.strip().lower().replace(" ", "-"))
             html = fetch_html(f"https://www.kleinanzeigen.de/s-{slug}/k0?{fallback_params}")
@@ -439,7 +458,7 @@ def main() -> None:
         fetched_any = True
 
         listings = parse_listings(html)
-        print(f"[INFO] '{query}': {len(listings)} Treffer geparst.")
+        print(f"[INFO] '{query}': {len(listings)} Treffer geparst.", flush=True)
 
         stats = {"seen": 0, "no_price": 0, "no_pc": 0, "filtered": 0, "hit": 0}
         for item in listings:
@@ -460,10 +479,10 @@ def main() -> None:
                     stats["no_pc"] += 1
                 else:
                     stats["filtered"] += 1
-        print(f"[STATS] '{query}': {stats}")
+        print(f"[STATS] '{query}': {stats}", flush=True)
 
     if not fetched_any:
-        print("[INFO] Keine Suchseite abrufbar (vermutlich Cloud-IP geblockt). Kein Abbruch.")
+        print("[INFO] Keine Suchseite abrufbar (vermutlich Cloud-IP geblockt). Kein Abbruch.", flush=True)
         return
 
     if alerts:
@@ -481,9 +500,9 @@ def main() -> None:
                 )
         send_telegram("\n\n".join(blocks))
         save_seen(seen)
-        print(f"{len(alerts)} Treffer gesendet.")
+        print(f"{len(alerts)} Treffer gesendet.", flush=True)
     else:
-        print("Keine neuen Deals oder Bild-Checks.")
+        print("Keine neuen Deals oder Bild-Checks.", flush=True)
 
 
 if __name__ == "__main__":
