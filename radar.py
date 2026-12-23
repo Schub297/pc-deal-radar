@@ -430,4 +430,61 @@ def main() -> None:
         url = build_search_url(query)
         html = fetch_html(url)
         if not html and LOCATION_ID:
-            print
+            print(f"[WARN] Ortsfilter-Abruf fehlgeschlagen, Fallback ohne Ort für '{query}'.")
+            fallback_params = urllib.parse.urlencode({"sortingField": "SORTING_DATE"})
+            slug = urllib.parse.quote(query.strip().lower().replace(" ", "-"))
+            html = fetch_html(f"https://www.kleinanzeigen.de/s-{slug}/k0?{fallback_params}")
+        if not html:
+            continue
+        fetched_any = True
+
+        listings = parse_listings(html)
+        print(f"[INFO] '{query}': {len(listings)} Treffer geparst.")
+
+        stats = {"seen": 0, "no_price": 0, "no_pc": 0, "filtered": 0, "hit": 0}
+        for item in listings:
+            if item["id"] in seen:
+                stats["seen"] += 1
+                continue
+            deal = evaluate_listing(item)
+            if deal:
+                stats["hit"] += 1
+                if deal["id"] not in seen_ids:
+                    alerts.append(deal)
+                    seen_ids.add(deal["id"])
+                seen.add(deal["id"])
+            else:
+                if not item.get("price") or item["price"] <= 0:
+                    stats["no_price"] += 1
+                elif not has_pc_word(item["title"]):
+                    stats["no_pc"] += 1
+                else:
+                    stats["filtered"] += 1
+        print(f"[STATS] '{query}': {stats}")
+
+    if not fetched_any:
+        print("[INFO] Keine Suchseite abrufbar (vermutlich Cloud-IP geblockt). Kein Abbruch.")
+        return
+
+    if alerts:
+        blocks = ["DEAL-RADAR TREFFER:"]
+        for d in alerts[:20]:
+            if d["kind"] == "DEAL":
+                blocks.append(
+                    f"[DEAL +{d['profit']:.0f}€] {d['title']} | {d['price']:.0f} EUR "
+                    f"(~{d['fair_value']} EUR, -{d['savings_pct']}%)\n  {d['url']}"
+                )
+            else:
+                img_line = f"\n  Bild: {d['image_url']}" if d["image_url"] else ""
+                blocks.append(
+                    f"[BILD-CHECK / GPU offen] {d['title']} | {d['price']:.0f} EUR\n  {d['url']}{img_line}"
+                )
+        send_telegram("\n\n".join(blocks))
+        save_seen(seen)
+        print(f"{len(alerts)} Treffer gesendet.")
+    else:
+        print("Keine neuen Deals oder Bild-Checks.")
+
+
+if __name__ == "__main__":
+    main()
