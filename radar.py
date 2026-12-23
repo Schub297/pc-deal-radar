@@ -193,6 +193,58 @@ def parse_price_eur(raw: str) -> float | None:
     return float(match.group(1))
 
 
+def extract_title_and_url(block: str) -> tuple[str, str] | None:
+    patterns = [
+        r'<a\b[^>]*data-testid="ad-title"[^>]*href="(/s-anzeige/[^"]+)"[^>]*>(.*?)</a>',
+        r'<a\b[^>]*class="[^"]*ellipsis[^"]*"[^>]*href="(/s-anzeige/[^"]+)"[^>]*>(.*?)</a>',
+        r'<a\b[^>]*href="(/s-anzeige/[^"]+)"[^>]*class="[^"]*ellipsis[^"]*"[^>]*>(.*?)</a>',
+    ]
+    for pat in patterns:
+        m = re.search(pat, block, flags=re.S | re.I)
+        if m:
+            href = unescape(m.group(1).strip())
+            raw_title = re.sub(r"<[^>]+>", " ", m.group(2))
+            title = re.sub(r"\s+", " ", unescape(raw_title)).strip()
+            if title and not title.isdigit():
+                url = href if href.startswith("http") else f"https://www.kleinanzeigen.de{href}"
+                return title, url
+
+    # Fallback: längsten Text-Link auf /s-anzeige/ nehmen (vermeidet Bildzähler wie "8")
+    candidates = []
+    for href, inner in re.findall(r'<a\b[^>]*href="(/s-anzeige/[^"]+)"[^>]*>(.*?)</a>', block, flags=re.S | re.I):
+        text = re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", inner))).strip()
+        if len(text) >= 4 and not text.isdigit():
+            candidates.append((len(text), href, text))
+    if not candidates:
+        return None
+    _, href, title = max(candidates, key=lambda x: x[0])
+    url = href if href.startswith("http") else f"https://www.kleinanzeigen.de{href}"
+    return title, url
+
+
+def extract_price(block: str) -> float | None:
+    patterns = [
+        r'data-testid="ad-price"[^>]*>(.*?)</(?:p|span|div)',
+        r'class="[^"]*aditem-main--middle--price-shipping--price[^"]*"[^>]*>(.*?)</(?:p|span|div)',
+        r'class="[^"]*price[^"]*"[^>]*>(.*?)</(?:p|span|div)',
+    ]
+    for pat in patterns:
+        m = re.search(pat, block, flags=re.S | re.I)
+        if m:
+            raw = re.sub(r"<[^>]+>", " ", unescape(m.group(1))).strip()
+            if "vb" in raw.lower() and not re.search(r"\d", raw):
+                continue
+            val = parse_price_eur(raw)
+            if val is not None and val > 0:
+                return val
+
+    plain = re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", block)))
+    m_eur = re.search(r"(\d[\d\.,]*)\s*(?:€|EUR)\b", plain, flags=re.I)
+    if m_eur:
+        return parse_price_eur(m_eur.group(1))
+    return None
+
+
 def parse_listings(html: str) -> list[dict]:
     articles = re.findall(
         r'<article\b[^>]*data-adid="(\d+)"[^>]*>(.*?)</article>',
@@ -215,26 +267,11 @@ def parse_listings(html: str) -> list[dict]:
 
     results = []
     for ad_id, block in articles:
-        link_match = re.search(
-            r'href="(/s-anzeige/[^"]+)"[^>]*>(.*?)</a',
-            block,
-            flags=re.S | re.I,
-        )
-        if not link_match:
+        title_url = extract_title_and_url(block)
+        if not title_url:
             continue
-
-        href = unescape(link_match.group(1).strip())
-        raw_title = re.sub(r"<[^>]+>", " ", link_match.group(2))
-        title = re.sub(r"\s+", " ", unescape(raw_title)).strip()
-        url = href if href.startswith("http") else f"https://www.kleinanzeigen.de{href}"
-
-        price_match = re.search(
-            r'(?:data-testid="ad-price"[^>]*|aditem-main--middle--price-shipping--price[^"]*"[^>]*)>(.*?)</(?:p|span|div)',
-            block,
-            flags=re.S | re.I,
-        )
-        raw_price = re.sub(r"<[^>]+>", " ", price_match.group(1)) if price_match else ""
-        price = parse_price_eur(unescape(raw_price)) if raw_price else None
+        title, url = title_url
+        price = extract_price(block)
 
         img_match = re.search(
             r'(?:data-src|src)="(https://img\.kleinanzeigen\.de/[^"]+)"',
@@ -254,7 +291,7 @@ def parse_listings(html: str) -> list[dict]:
         )
 
     if results:
-        print("[SAMPLE]", results[0]["title"], "| price=", results[0]["price"])
+        print("[SAMPLE]", results[0]["title"], "| price=", results[0]["price"], "|", results[0]["url"])
     return results
 
 
