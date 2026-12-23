@@ -120,32 +120,6 @@ RAM_REST_PC = {
 MIN_PROFIT_EUR = 100.0  # Aus Excel: Mindestgewinn 100 €
 UNKNOWN_GPU_MAX_PRICE = 2000.0  # PCs ohne GPU im Titel bis hierhin als Bild-Check
 
-BLACKLIST = (
-    "tisch",
-    "stuhl",
-    "monitor",
-    "bildschirm",
-    "kabel",
-    "tastatur",
-    "maus",
-    "leergehäuse",
-    "gehäuse",
-    "office",
-    "thin client",
-    "optiplex",
-    "thinkcentre",
-    "defekt",
-    "bastler",
-    "gesucht",
-    "tausche",
-    "laptop",
-    "notebook",
-    "macbook",
-    "imac",
-)
-
-PC_HINT_WORDS = ("pc", "gaming", "tower", "rechner", "komplett", "fertig")
-
 
 def send_telegram(text: str) -> None:
     url = (
@@ -174,6 +148,10 @@ def normalize_text(text: str) -> str:
     lower = re.sub(r"[()/,]", " ", lower)
     lower = re.sub(r"\s+", " ", lower).strip()
     return lower
+
+
+def has_pc_word(text: str) -> bool:
+    return re.search(r"\bpc\b", text.lower()) is not None
 
 
 def build_search_url(query: str) -> str:
@@ -310,20 +288,18 @@ def match_ram(text: str) -> int:
 
 def evaluate_listing(listing: dict) -> dict | None:
     title = listing["title"]
-    lower = title.lower()
     price = listing.get("price")
 
     if price is None or price <= 0:
         return None
-    if any(bad in lower for bad in BLACKLIST):
+    if not has_pc_word(title):
         return None
 
     gpu_name, gpu_val = match_price(title, GPU_PREISE)
     cpu_name, cpu_val = match_price(title, CPU_PREISE)
     ram_val = match_ram(title)
 
-    is_pc = any(w in lower for w in PC_HINT_WORDS)
-    rest_val = RAM_REST_PC["rest_pc_basis"] if (is_pc and (gpu_val or cpu_val)) else 0
+    rest_val = RAM_REST_PC["rest_pc_basis"] if (gpu_val or cpu_val) else 0
     fair_value = gpu_val + cpu_val + ram_val + rest_val
 
     # Stufe 1: Bekannte Hardware gegen Marktwert + Mindestgewinn (100 €) prüfen
@@ -347,7 +323,7 @@ def evaluate_listing(listing: dict) -> dict | None:
         return None
 
     # Stufe 2: Unbekannte GPU -> nicht verwerfen, sondern als Bild-Check melden
-    if is_pc and price <= UNKNOWN_GPU_MAX_PRICE:
+    if price <= UNKNOWN_GPU_MAX_PRICE:
         return {
             "kind": "BILD-CHECK",
             "id": listing["id"],
@@ -375,13 +351,22 @@ def main() -> None:
         listings = parse_listings(html)
         print(f"[INFO] '{query}': {len(listings)} Treffer geparst.")
 
+        stats = {"seen": 0, "no_pc_or_price": 0, "filtered": 0, "hit": 0}
         for item in listings:
             if item["id"] in seen:
+                stats["seen"] += 1
                 continue
             deal = evaluate_listing(item)
             if deal:
+                stats["hit"] += 1
                 alerts.append(deal)
                 seen.add(deal["id"])
+            else:
+                if not item.get("price") or item["price"] <= 0 or not has_pc_word(item["title"]):
+                    stats["no_pc_or_price"] += 1
+                else:
+                    stats["filtered"] += 1
+        print(f"[STATS] '{query}': {stats}")
 
     if not fetched_any:
         print("[INFO] Keine Suchseite abrufbar (vermutlich Cloud-IP geblockt). Kein Abbruch.")
