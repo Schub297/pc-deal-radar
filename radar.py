@@ -216,29 +216,25 @@ def parse_listings(html: str) -> list[dict]:
     results = []
     for ad_id, block in articles:
         link_match = re.search(
-            r'href="(/s-anzeige/[^"]+)"[^>]*>([^<]+)<',
+            r'href="(/s-anzeige/[^"]+)"[^>]*>(.*?)</a',
             block,
             flags=re.S | re.I,
         )
-        if not link_match:
-            link_match = re.search(
-                r'class="[^"]*ellipsis[^"]*"[^>]*href="([^"]+)"[^>]*>([^<]+)<',
-                block,
-                flags=re.S | re.I,
-            )
         if not link_match:
             continue
 
         href = unescape(link_match.group(1).strip())
-        title = re.sub(r"\s+", " ", unescape(link_match.group(2))).strip()
+        raw_title = re.sub(r"<[^>]+>", " ", link_match.group(2))
+        title = re.sub(r"\s+", " ", unescape(raw_title)).strip()
         url = href if href.startswith("http") else f"https://www.kleinanzeigen.de{href}"
 
         price_match = re.search(
-            r'(?:data-testid="ad-price"[^>]*>|aditem-main--middle--price-shipping--price[^>]*>)\s*([^<]+)<',
+            r'(?:data-testid="ad-price"[^>]*|aditem-main--middle--price-shipping--price[^"]*"[^>]*)>(.*?)</(?:p|span|div)',
             block,
             flags=re.S | re.I,
         )
-        price = parse_price_eur(unescape(price_match.group(1))) if price_match else None
+        raw_price = re.sub(r"<[^>]+>", " ", price_match.group(1)) if price_match else ""
+        price = parse_price_eur(unescape(raw_price)) if raw_price else None
 
         img_match = re.search(
             r'(?:data-src|src)="(https://img\.kleinanzeigen\.de/[^"]+)"',
@@ -256,6 +252,9 @@ def parse_listings(html: str) -> list[dict]:
                 "image_url": image_url,
             }
         )
+
+    if results:
+        print("[SAMPLE]", results[0]["title"], "| price=", results[0]["price"])
     return results
 
 
@@ -351,7 +350,7 @@ def main() -> None:
         listings = parse_listings(html)
         print(f"[INFO] '{query}': {len(listings)} Treffer geparst.")
 
-        stats = {"seen": 0, "no_pc_or_price": 0, "filtered": 0, "hit": 0}
+        stats = {"seen": 0, "no_price": 0, "no_pc": 0, "filtered": 0, "hit": 0}
         for item in listings:
             if item["id"] in seen:
                 stats["seen"] += 1
@@ -362,8 +361,10 @@ def main() -> None:
                 alerts.append(deal)
                 seen.add(deal["id"])
             else:
-                if not item.get("price") or item["price"] <= 0 or not has_pc_word(item["title"]):
-                    stats["no_pc_or_price"] += 1
+                if not item.get("price") or item["price"] <= 0:
+                    stats["no_price"] += 1
+                elif not has_pc_word(item["title"]):
+                    stats["no_pc"] += 1
                 else:
                     stats["filtered"] += 1
         print(f"[STATS] '{query}': {stats}")
