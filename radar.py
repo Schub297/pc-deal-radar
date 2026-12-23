@@ -15,11 +15,8 @@ SEARCH_QUERIES = [
     "pc",
 ]
 
-# Suchparameter (Tipp: für exakten 200-km-Umkreis um 09496 Marienberg
-# kannst du die URL auf Kleinanzeigen filtern und locationId/radius ergänzen)
 EXTRA_QUERY_PARAMS = {
     "sortingField": "SORTING_DATE",
-    "radius": "200",
 }
 
 # Aus Sheet: gpu_preise (2)
@@ -173,7 +170,7 @@ def save_seen(seen: set[str]) -> None:
 
 def normalize_text(text: str) -> str:
     lower = text.lower()
-    lower = re.sub(r"(\d+)\s*gb", r"\1gb", lower)  # "16 GB" -> "16gb"
+    lower = re.sub(r"(\d+)\s*gb", r"\1gb", lower)
     lower = re.sub(r"[()/,]", " ", lower)
     lower = re.sub(r"\s+", " ", lower).strip()
     return lower
@@ -224,26 +221,46 @@ def parse_listings(html: str) -> list[dict]:
         html,
         flags=re.S | re.I,
     )
+    if not articles:
+        ad_ids = sorted(set(re.findall(r'data-adid="(\d+)"', html)))
+        title_tag = re.search(r"<title[^>]*>(.*?)</title>", html, flags=re.S | re.I)
+        title_txt = (
+            re.sub(r"\s+", " ", unescape(title_tag.group(1))).strip()
+            if title_tag
+            else "?"
+        )
+        print(
+            f"[DEBUG] HTML-Länge={len(html)}, Title='{title_txt}', "
+            f"data-adid Treffer={len(ad_ids)}"
+        )
+        return []
+
     results = []
     for ad_id, block in articles:
-        title_match = re.search(
-            r'class="[^"]*ellipsis[^"]*"[^>]*href="([^"]+)"[^>]*>([^<]+)<',
+        link_match = re.search(
+            r'href="(/s-anzeige/[^"]+)"[^>]*>([^<]+)<',
             block,
             flags=re.S | re.I,
         )
-        if not title_match:
+        if not link_match:
+            link_match = re.search(
+                r'class="[^"]*ellipsis[^"]*"[^>]*href="([^"]+)"[^>]*>([^<]+)<',
+                block,
+                flags=re.S | re.I,
+            )
+        if not link_match:
             continue
-        href = unescape(title_match.group(1).strip())
-        title = re.sub(r"\s+", " ", unescape(title_match.group(2))).strip()
+
+        href = unescape(link_match.group(1).strip())
+        title = re.sub(r"\s+", " ", unescape(link_match.group(2))).strip()
         url = href if href.startswith("http") else f"https://www.kleinanzeigen.de{href}"
 
         price_match = re.search(
-            r'data-testid="ad-price"[^>]*>([^<]+)<|class="[^"]*aditem-main--middle--price-shipping--price[^"]*"[^>]*>([^<]+)<',
+            r'(?:data-testid="ad-price"[^>]*>|aditem-main--middle--price-shipping--price[^>]*>)\s*([^<]+)<',
             block,
             flags=re.S | re.I,
         )
-        raw_price = (price_match.group(1) or price_match.group(2)) if price_match else ""
-        price = parse_price_eur(raw_price) if raw_price else None
+        price = parse_price_eur(unescape(price_match.group(1))) if price_match else None
 
         img_match = re.search(
             r'(?:data-src|src)="(https://img\.kleinanzeigen\.de/[^"]+)"',
