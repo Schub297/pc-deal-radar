@@ -209,7 +209,6 @@ def extract_title_and_url(block: str) -> tuple[str, str] | None:
                 url = href if href.startswith("http") else f"https://www.kleinanzeigen.de{href}"
                 return title, url
 
-    # Fallback: längsten Text-Link auf /s-anzeige/ nehmen (vermeidet Bildzähler wie "8")
     candidates = []
     for href, inner in re.findall(r'<a\b[^>]*href="(/s-anzeige/[^"]+)"[^>]*>(.*?)</a>', block, flags=re.S | re.I):
         text = re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", inner))).strip()
@@ -222,26 +221,29 @@ def extract_title_and_url(block: str) -> tuple[str, str] | None:
     return title, url
 
 
-def extract_price(block: str) -> float | None:
+def extract_price(block: str, debug_first: bool = False) -> float | None:
     patterns = [
-        r'data-testid="ad-price"[^>]*>(.*?)</(?:p|span|div)',
-        r'class="[^"]*aditem-main--middle--price-shipping--price[^"]*"[^>]*>(.*?)</(?:p|span|div)',
-        r'class="[^"]*price[^"]*"[^>]*>(.*?)</(?:p|span|div)',
+        r'data-testid="ad-price"[^>]*>(.*?)</(?:p|span|div|strong)',
+        r'class="[^"]*aditem-main--middle--price[^"]*"[^>]*>(.*?)</(?:p|span|div|strong)',
+        r'class="[^"]*price[^"]*"[^>]*>(.*?)</(?:p|span|div|strong)',
     ]
     for pat in patterns:
-        m = re.search(pat, block, flags=re.S | re.I)
-        if m:
-            raw = re.sub(r"<[^>]+>", " ", unescape(m.group(1))).strip()
-            if "vb" in raw.lower() and not re.search(r"\d", raw):
-                continue
+        for m in re.finditer(pat, block, flags=re.S | re.I):
+            raw = re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", m.group(1)))).strip()
             val = parse_price_eur(raw)
             if val is not None and val > 0:
                 return val
 
     plain = re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", block)))
-    m_eur = re.search(r"(\d[\d\.,]*)\s*(?:€|EUR)\b", plain, flags=re.I)
+    m_eur = re.search(r"(\d[\d\.,]*)\s*(?:€|EUR|Euro)\b", plain, flags=re.I)
     if m_eur:
-        return parse_price_eur(m_eur.group(1))
+        val = parse_price_eur(m_eur.group(1))
+        if val is not None and val > 0:
+            return val
+
+    if debug_first:
+        price_snip = re.search(r".{0,120}(?:price|€|euro|vb).{0,120}", plain, flags=re.I)
+        print("[PRICE-DEBUG]", price_snip.group(0) if price_snip else plain[:250])
     return None
 
 
@@ -266,12 +268,12 @@ def parse_listings(html: str) -> list[dict]:
         return []
 
     results = []
-    for ad_id, block in articles:
+    for idx, (ad_id, block) in enumerate(articles):
         title_url = extract_title_and_url(block)
         if not title_url:
             continue
         title, url = title_url
-        price = extract_price(block)
+        price = extract_price(block, debug_first=(idx == 0))
 
         img_match = re.search(
             r'(?:data-src|src)="(https://img\.kleinanzeigen\.de/[^"]+)"',
