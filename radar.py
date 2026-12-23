@@ -31,7 +31,7 @@ EXTRA_QUERY_PARAMS = {
 }
 
 # Mindestpreis fuer Inserate (alles darunter wird ignoriert)
-MIN_PRICE_EUR = 100.0
+MIN_PRICE_EUR = 200.0
 
 # Aus Sheet: gpu_preise (2)
 GPU_PREISE = {
@@ -297,90 +297,4 @@ def fetch_ebay_api_listings(query: str, token: str) -> list[dict]:
         url,
         headers={
             "Authorization": f"Bearer {token}",
-            "X-EBAY-C-MARKETPLACE-ID": "EBAY_DE",
-            "Accept": "application/json",
-        },
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-        print(f"[WARN] eBay Browse API fehlgeschlagen ({query}): {exc}", flush=True)
-        return []
-
-    listings = []
-    for item in data.get("itemSummaries", []):
-        title = (item.get("title") or "").strip()
-        price_obj = item.get("price") or {}
-        currency = price_obj.get("currency", "")
-        if currency and currency != "EUR":
-            continue
-        try:
-            price = float(price_obj["value"])
-        except (KeyError, TypeError, ValueError):
-            price = None
-
-        raw_id = item.get("legacyItemId") or item.get("itemId") or ""
-        if not title or not raw_id:
-            continue
-
-        image_url = (item.get("image") or {}).get("imageUrl") or ""
-        listings.append(
-            {
-                "source": "EBAY",
-                "id": f"eb-{raw_id}",
-                "title": title,
-                "price": price,
-                "url": item.get("itemWebUrl", ""),
-                "image_url": image_url,
-            }
-        )
-
-    if listings:
-        print("[SAMPLE][EBAY]", listings[0]["title"], "| price=", listings[0]["price"], "|", listings[0]["url"], flush=True)
-    return listings
-
-
-def parse_price_eur(raw: str) -> float | None:
-    cleaned = raw.replace("\xa0", " ").replace(".", "").replace(",", ".").strip()
-    match = re.search(r"(\d+(?:\.\d+)?)", cleaned)
-    if not match:
-        return None
-    return float(match.group(1))
-
-
-def extract_title_and_url(block: str) -> tuple[str, str] | None:
-    patterns = [
-        r'<a\b[^>]*data-testid="ad-title"[^>]*href="(/s-anzeige/[^"]+)"[^>]*>(.*?)</a>',
-        r'<a\b[^>]*class="[^"]*ellipsis[^"]*"[^>]*href="(/s-anzeige/[^"]+)"[^>]*>(.*?)</a>',
-        r'<a\b[^>]*href="(/s-anzeige/[^"]+)"[^>]*class="[^"]*ellipsis[^"]*"[^>]*>(.*?)</a>',
-    ]
-    for pat in patterns:
-        m = re.search(pat, block, flags=re.S | re.I)
-        if m:
-            href = unescape(m.group(1).strip())
-            raw_title = re.sub(r"<[^>]+>", " ", m.group(2))
-            title = re.sub(r"\s+", " ", unescape(raw_title)).strip()
-            if title and not title.isdigit():
-                url = href if href.startswith("http") else f"https://www.kleinanzeigen.de{href}"
-                return title, url
-
-    candidates = []
-    for href, inner in re.findall(
-        r'<a\b[^>]*href="(/s-anzeige/[^"]+)"[^>]*>(.*?)</a>',
-        block,
-        flags=re.S | re.I,
-    ):
-        text = re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", inner))).strip()
-        if len(text) >= 4 and not text.isdigit():
-            candidates.append((len(text), href, text))
-    if not candidates:
-        return None
-    _, href, title = max(candidates, key=lambda x: x[0])
-    url = href if href.startswith("http") else f"https://www.kleinanzeigen.de{href}"
-    return title, url
-
-
-def extract_price(block: str, debug_first: bool = False) -> float | None:
-    patterns = [
-        r'data-testid="ad-price"[^>
+            "X-EBAY-C-MARKETPLACE
